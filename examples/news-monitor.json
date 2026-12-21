@@ -1,0 +1,44 @@
+{
+	"name": "Diffbot news monitor",
+	"nodes": [
+		{
+			"parameters": { "rule": { "interval": [{ "field": "days", "daysInterval": 1 }] } },
+			"id": "a1000000-0000-4000-8000-000000000001",
+			"name": "Every Day",
+			"type": "n8n-nodes-base.scheduleTrigger",
+			"typeVersion": 1.2,
+			"position": [0, 0]
+		},
+		{
+			"parameters": {
+				"resource": "news",
+				"operation": "search",
+				"filters": {
+					"mentions": "Diffbot",
+					"since": "={{ $now.minus({days: 1}).toISODate() }}"
+				},
+				"maxResults": 10
+			},
+			"id": "a1000000-0000-4000-8000-000000000002",
+			"name": "Search News",
+			"type": "@diffbot/n8n-nodes-diffbot.diffbot",
+			"typeVersion": 1,
+			"position": [260, 0],
+			"credentials": { "diffbotApi": { "id": "", "name": "Diffbot API account" } }
+		},
+		{
+			"parameters": {},
+			"id": "a1000000-0000-4000-8000-000000000003",
+			"name": "Use Results Here",
+			"type": "n8n-nodes-base.noOp",
+			"typeVersion": 1,
+			"position": [520, 0]
+		}
+	],
+	"connections": {
+		"Every Day": { "main": [[{ "node": "Search News", "type": "main", "index": 0 }]] },
+		"Search News": { "main": [[{ "node": "Use Results Here", "type": "main", "index": 0 }]] }
+	},
+	"pinData": {},
+	"settings": { "executionOrder": "v1" }
+}

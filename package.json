@@ -1,0 +1,71 @@
+{
+	"name": "@diffbot/n8n-nodes-diffbot",
+	"version": "0.1.0",
+	"description": "n8n node for Diffbot: web search, page extraction, Knowledge Graph search for organizations, people and news, DQL queries, and grounded LLM answers",
+	"license": "MIT",
+	"homepage": "https://github.com/diffbot/n8n-nodes-diffbot#readme",
+	"bugs": {
+		"url": "https://github.com/diffbot/n8n-nodes-diffbot/issues"
+	},
+	"keywords": [
+		"n8n-community-node-package",
+		"n8n",
+		"diffbot",
+		"web-search",
+		"web-scraping",
+		"extract",
+		"knowledge-graph",
+		"dql",
+		"llm",
+		"ai-tool"
+	],
+	"author": {
+		"name": "Diffbot",
+		"email": "support@diffbot.com"
+	},
+	"repository": {
+		"type": "git",
+		"url": "https://github.com/diffbot/n8n-nodes-diffbot.git"
+	},
+	"packageManager": "pnpm@12.26.0",
+	"engines": {
+		"node": ">=22"
+	},
+	"publishConfig": {
+		"access": "public"
+	},
+	"scripts": {
+		"build": "n8n-node build",
+		"build:watch": "tsc --watch",
+		"dev": "n8n-node dev",
+		"lint": "n8n-node lint",
+		"lint:fix": "n8n-node lint --fix",
+		"typecheck": "tsc --noEmit",
+		"test": "vitest run",
+		"prepublishOnly": "n8n-node prerelease"
+	},
+	"files": [
+		"dist"
+	],
+	"n8n": {
+		"n8nNodesApiVersion": 1,
+		"strict": true,
+		"credentials": [
+			"dist/credentials/DiffbotApi.credentials.js"
+		],
+		"nodes": [
+			"dist/nodes/Diffbot/Diffbot.node.js"
+		]
+	},
+	"peerDependencies": {
+		"n8n-workflow": "*"
+	},
+	"devDependencies": {
+		"@n8n/node-cli": "1.6.5",
+		"eslint": "9.32.0",
+		"n8n-workflow": "3.6.2",
+		"prettier": "3.6.2",
+		"typescript": "5.9.2",
+		"vitest": "5.1.2"
+	}
+}

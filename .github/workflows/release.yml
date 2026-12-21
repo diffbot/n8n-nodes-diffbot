@@ -1,0 +1,133 @@
+# Release flow: bump version in package.json, nodes/Diffbot/version.ts and CHANGELOG.md via a PR,
+# merge it, then push a tag vX.Y.Z (or vX.Y.Z-rc.N for a release candidate published to `next`).
+#
+# One-time setup: on npmjs.com, configure a trusted publisher for @diffbot/n8n-nodes-diffbot
+# (GitHub Actions, repository diffbot/n8n-nodes-diffbot, workflow release.yml, no environment).
+# Publishing uses OIDC; there is no npm token. A manual workflow_dispatch is always a dry run.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      dist_tag: ${{ steps.v.outputs.dist_tag }}
+      dry_run: ${{ steps.v.outputs.dry_run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: v
+        run: |
+          V=$(node -p "require('./package.json').version")
+          if [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "${GITHUB_REF_NAME#v}" != "$V" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match package.json version $V"; exit 1
+          fi
+          grep -q "export const VERSION = '$V'" nodes/Diffbot/version.ts || { echo "version.ts does not match $V"; exit 1; }
+          grep -q "^## \[$V\]" CHANGELOG.md || { echo "CHANGELOG.md has no entry for $V"; exit 1; }
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          case "$V" in *-*) echo "dist_tag=next" >> "$GITHUB_OUTPUT" ;; *) echo "dist_tag=latest" >> "$GITHUB_OUTPUT" ;; esac
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then echo "dry_run=false" >> "$GITHUB_OUTPUT"; else echo "dry_run=true" >> "$GITHUB_OUTPUT"; fi
+
+  gates:
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm build
+
+  publish:
+    needs: [verify, gates]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      V: ${{ needs.verify.outputs.version }}
+      DIST_TAG: ${{ needs.verify.outputs.dist_tag }}
+      DRY_RUN: ${{ needs.verify.outputs.dry_run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      # No registry-url here: it would write an .npmrc that interferes with OIDC.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: npm install -g npm@^11.21.0
+      - run: pnpm build
+      - name: Publish
+        run: |
+          if npm view "@diffbot/n8n-nodes-diffbot@$V" version >/dev/null 2>&1; then
+            echo "@diffbot/n8n-nodes-diffbot@$V is already published"; exit 0
+          fi
+          EXTRA=""
+          if [ "$DRY_RUN" = true ]; then EXTRA="--dry-run"; fi
+          npm publish --access public --provenance --ignore-scripts --tag "$DIST_TAG" $EXTRA
+
+  scan:
+    needs: [verify, publish]
+    if: needs.verify.outputs.dry_run != 'true'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      # Warn-only; version pinning syntax for the scanner is still to be confirmed.
+      - run: npx -y @n8n/scan-community-package @diffbot/n8n-nodes-diffbot
+
+  github-release:
+    needs: [verify, publish]
+    if: needs.verify.outputs.dry_run != 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      V: ${{ needs.verify.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Create GitHub release
+        run: |
+          if gh release view "v$V" >/dev/null 2>&1; then echo "Release v$V exists"; exit 0; fi
+          awk -v v="$V" '$0 ~ "^## \\[" v "\\]" {f=1; next} /^## \[/ {f=0} f' CHANGELOG.md > notes.md
+          PRE=""
+          case "$V" in *-*) PRE="--prerelease" ;; esac
+          gh release create "v$V" --title "v$V" --notes-file notes.md --verify-tag $PRE
+
+  move-next:
+    needs: [verify, publish]
+    if: needs.verify.outputs.dry_run != 'true' && needs.verify.outputs.dist_tag == 'latest'
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    steps:
+      # Requires "Allow npm dist-tag" on the trusted publisher.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: |
+          npm install -g npm@^11.21.0
+          npm dist-tag add "@diffbot/n8n-nodes-diffbot@${{ needs.verify.outputs.version }}" next

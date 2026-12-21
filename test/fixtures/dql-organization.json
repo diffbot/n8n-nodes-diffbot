@@ -1,0 +1,22 @@
+{
+	"data": [
+		{
+			"entity": {
+				"type": "Organization",
+				"diffbotUri": "https://diffbot.com/entity/EXAMPLE1",
+				"name": "Diffbot",
+				"homepageUri": "https://www.diffbot.com",
+				"description": "Knowledge Graph company",
+				"industries": ["Software Companies", "Artificial Intelligence Companies"],
+				"location": {
+					"city": { "name": "Menlo Park" },
+					"region": { "name": "California" },
+					"country": { "name": "United States" }
+				},
+				"nbEmployees": 60,
+				"revenue": { "value": 5000000, "currency": "USD" },
+				"foundingDate": { "str": "d2008-01-01" }
+			}
+		}
+	]
+}

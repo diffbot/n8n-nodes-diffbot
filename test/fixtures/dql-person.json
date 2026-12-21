@@ -1,0 +1,16 @@
+{
+	"data": [
+		{
+			"entity": {
+				"type": "Person",
+				"diffbotUri": "https://diffbot.com/entity/EXAMPLE2",
+				"name": "Jane Example",
+				"employments": [
+					{ "employer": { "name": "Old Corp" }, "title": "Engineer", "isCurrent": false },
+					{ "employer": { "name": "Diffbot" }, "title": "CTO", "isCurrent": true }
+				],
+				"location": { "address": "Menlo Park, California" }
+			}
+		}
+	]
+}
