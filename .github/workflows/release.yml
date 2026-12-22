@@ -22,7 +22,7 @@ jobs:
       dist_tag: ${{ steps.v.outputs.dist_tag }}
       dry_run: ${{ steps.v.outputs.dry_run }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - id: v
@@ -41,7 +41,7 @@ jobs:
     needs: verify
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: pnpm/action-setup@v4
@@ -66,7 +66,7 @@ jobs:
       DIST_TAG: ${{ needs.verify.outputs.dist_tag }}
       DRY_RUN: ${{ needs.verify.outputs.dry_run }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: pnpm/action-setup@v4
@@ -106,7 +106,7 @@ jobs:
       V: ${{ needs.verify.outputs.version }}
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Create GitHub release
