@@ -1,0 +1,92 @@
+{
+	"name": "Diffbot AI agent research",
+	"nodes": [
+		{
+			"parameters": { "options": {} },
+			"id": "b2000000-0000-4000-8000-000000000001",
+			"name": "Chat Trigger",
+			"type": "@n8n/n8n-nodes-langchain.chatTrigger",
+			"typeVersion": 1.1,
+			"position": [0, 0]
+		},
+		{
+			"parameters": {
+				"options": {
+					"systemMessage": "=You are a research assistant. Today is {{ $now.toISODate() }}. Use the Diffbot tools to find facts and cite page URLs."
+				}
+			},
+			"id": "b2000000-0000-4000-8000-000000000002",
+			"name": "AI Agent",
+			"type": "@n8n/n8n-nodes-langchain.agent",
+			"typeVersion": 1.7,
+			"position": [260, 0]
+		},
+		{
+			"parameters": { "options": {} },
+			"id": "b2000000-0000-4000-8000-000000000003",
+			"name": "Chat Model",
+			"type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+			"typeVersion": 1.2,
+			"position": [140, 240]
+		},
+		{
+			"parameters": {
+				"resource": "web",
+				"operation": "search",
+				"query": "={{ $fromAI('query', 'Web search query', 'string') }}",
+				"maxResults": 5
+			},
+			"id": "b2000000-0000-4000-8000-000000000004",
+			"name": "Diffbot Web Search",
+			"type": "@diffbot/n8n-nodes-diffbot.diffbotTool",
+			"typeVersion": 1,
+			"position": [300, 240],
+			"credentials": { "diffbotApi": { "id": "", "name": "Diffbot API account" } }
+		},
+		{
+			"parameters": {
+				"resource": "page",
+				"operation": "extract",
+				"url": "={{ $fromAI('url', 'Full URL of the page to read', 'string') }}",
+				"outputFormat": "markdown"
+			},
+			"id": "b2000000-0000-4000-8000-000000000005",
+			"name": "Diffbot Page Extract",
+			"type": "@diffbot/n8n-nodes-diffbot.diffbotTool",
+			"typeVersion": 1,
+			"position": [460, 240],
+			"credentials": { "diffbotApi": { "id": "", "name": "Diffbot API account" } }
+		},
+		{
+			"parameters": {
+				"resource": "organization",
+				"operation": "search",
+				"filters": {
+					"homepage": "={{ $fromAI('homepage', 'Company website or domain, e.g. diffbot.com', 'string') }}"
+				},
+				"maxResults": 3
+			},
+			"id": "b2000000-0000-4000-8000-000000000006",
+			"name": "Diffbot Organization Search",
+			"type": "@diffbot/n8n-nodes-diffbot.diffbotTool",
+			"typeVersion": 1,
+			"position": [620, 240],
+			"credentials": { "diffbotApi": { "id": "", "name": "Diffbot API account" } }
+		}
+	],
+	"connections": {
+		"Chat Trigger": { "main": [[{ "node": "AI Agent", "type": "main", "index": 0 }]] },
+		"Chat Model": {
+			"ai_languageModel": [[{ "node": "AI Agent", "type": "ai_languageModel", "index": 0 }]]
+		},
+		"Diffbot Web Search": { "ai_tool": [[{ "node": "AI Agent", "type": "ai_tool", "index": 0 }]] },
+		"Diffbot Page Extract": {
+			"ai_tool": [[{ "node": "AI Agent", "type": "ai_tool", "index": 0 }]]
+		},
+		"Diffbot Organization Search": {
+			"ai_tool": [[{ "node": "AI Agent", "type": "ai_tool", "index": 0 }]]
+		}
+	},
+	"pinData": {},
+	"settings": { "executionOrder": "v1" }
+}

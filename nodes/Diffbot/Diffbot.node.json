@@ -1,0 +1,23 @@
+{
+	"node": "@diffbot/n8n-nodes-diffbot.diffbot",
+	"nodeVersion": "1.0",
+	"codexVersion": "1.0",
+	"categories": ["AI", "Data & Storage"],
+	"subcategories": { "AI": ["Root Nodes", "Tools"] },
+	"alias": [
+		"scrape",
+		"extract",
+		"web search",
+		"knowledge graph",
+		"enrichment",
+		"company data",
+		"news",
+		"dql"
+	],
+	"resources": {
+		"primaryDocumentation": [{ "url": "https://github.com/diffbot/n8n-nodes-diffbot#readme" }],
+		"credentialDocumentation": [
+			{ "url": "https://github.com/diffbot/n8n-nodes-diffbot#credentials" }
+		]
+	}
+}

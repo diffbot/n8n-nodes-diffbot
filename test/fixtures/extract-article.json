@@ -1,0 +1,14 @@
+{
+	"objects": [
+		{
+			"type": "article",
+			"title": "About Diffbot",
+			"pageUrl": "https://www.diffbot.com/company/",
+			"siteName": "Diffbot",
+			"author": "Diffbot Team",
+			"date": "Mon, 01 Jan 2026 00:00:00 GMT",
+			"humanLanguage": "en",
+			"text": "Diffbot turns the web into structured data. It is a long text for truncation tests."
+		}
+	]
+}

@@ -1,0 +1,17 @@
+{
+	"data": [
+		{
+			"entity": {
+				"type": "Article",
+				"diffbotUri": "https://diffbot.com/entity/EXAMPLE3",
+				"title": "Diffbot launches something",
+				"pageUrl": "https://example.com/news/1",
+				"date": { "str": "d2026-03-04" },
+				"siteName": "Example News",
+				"language": "en",
+				"tags": [{ "label": "Diffbot" }, { "label": "Knowledge Graph" }],
+				"text": "Full article text goes here."
+			}
+		}
+	]
+}
