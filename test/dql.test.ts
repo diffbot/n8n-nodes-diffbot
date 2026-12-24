@@ -3,6 +3,7 @@ import {
 	buildArticleQuery,
 	buildOrganizationQuery,
 	buildPersonQuery,
+	needsArchive,
 	normalizeDomain,
 	quote,
 } from '../nodes/Diffbot/dql';
@@ -13,6 +14,10 @@ describe('quote', () => {
 	});
 	it('collapses whitespace', () => {
 		expect(quote('  a \n  b ', 'F')).toBe('"a b"');
+	});
+	it('strips control and zero-width characters', () => {
+		expect(quote('a\u0000b\u0085c\u200bd\u2060e \u0001 f', 'F')).toBe('"abcde f"');
+		expect(() => quote('\u200b\u0000', 'F')).toThrow('must not be empty');
 	});
 	it('rejects empty and long values', () => {
 		expect(() => quote('   ', 'F')).toThrow();
@@ -47,8 +52,20 @@ describe('organization query', () => {
 			publicOnly: true,
 		});
 		expect(q).toBe(
-			'type:Organization homepageUri:"diffbot.com" industries:"Software" location.city.name:"Austin" location.country.name:"USA" nbEmployees>=10 nbEmployees<=100 revenue.value>=1 revenue.value<=9 isPublic:true',
+			'type:Organization homepageUri:"diffbot.com" categories.name:"Software" location.city.name:"Austin" location.country.name:"USA" nbEmployees>=10 nbEmployees<=100 revenue.value>=1 revenue.value<=9 isPublic:true',
 		);
+	});
+});
+
+describe('organization ranges', () => {
+	it.each([
+		[{ minEmployees: -1 }, 'must not be negative'],
+		[{ maxRevenue: -0.5 }, 'must not be negative'],
+		[{ minEmployees: 10, maxEmployees: 5 }, 'Min Employees must not be greater'],
+		[{ minRevenue: 10, maxRevenue: 5 }, 'Min Revenue must not be greater'],
+		[{ maxRevenue: 1e21 }, 'too large'],
+	])('rejects %j', (range, message) => {
+		expect(() => buildOrganizationQuery({ name: 'x', ...range })).toThrow(message);
 	});
 });
 
@@ -63,9 +80,19 @@ describe('person query', () => {
 				country: 'B',
 			}),
 		).toBe(
-			'type:Person name:"Jane" employments.employer.name:"Diffbot" employments.title:"CTO" location.city.name:"A" location.country.name:"B"',
+			'type:Person name:"Jane" employments.{employer.name:"Diffbot" title:"CTO"} location.city.name:"A" location.country.name:"B"',
 		);
+		expect(buildPersonQuery({ title: 'CTO' })).toBe('type:Person employments.title:"CTO"');
 		expect(() => buildPersonQuery({})).toThrow('Add at least one filter');
+	});
+});
+
+describe('needsArchive', () => {
+	const now = Date.parse('2026-12-24T00:00:00Z');
+	it('is true only past 150 days', () => {
+		expect(needsArchive({ since: '2026-07-27' }, now)).toBe(false);
+		expect(needsArchive({ since: '2026-07-26' }, now)).toBe(true);
+		expect(needsArchive({}, now)).toBe(false);
 	});
 });
 

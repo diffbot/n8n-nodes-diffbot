@@ -42,10 +42,13 @@
 		"lint:fix": "n8n-node lint --fix",
 		"typecheck": "tsc --noEmit",
 		"test": "vitest run",
+		"test:live": "vitest run --config vitest.live.config.mjs",
 		"prepublishOnly": "n8n-node prerelease"
 	},
 	"files": [
-		"dist"
+		"dist",
+		"!dist/**/*.tsbuildinfo",
+		"CHANGELOG.md"
 	],
 	"n8n": {
 		"n8nNodesApiVersion": 1,

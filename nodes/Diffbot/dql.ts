@@ -12,6 +12,8 @@ export const MAX_VALUE_LENGTH = 200;
 export function quote(value: string, field: string): string {
 	const v = String(value ?? '')
 		.replace(/\s+/g, ' ')
+		.replace(/[\p{Cc}\p{Cf}]/gu, '')
+		.replace(/ {2,}/g, ' ')
 		.trim();
 	if (!v) throw new DiffbotValidationError(`${field} must not be empty`);
 	if (v.length > MAX_VALUE_LENGTH) {
@@ -57,7 +59,28 @@ export function languageCode(value: string): string {
 function num(value: unknown, field: string): number {
 	const n = Number(value);
 	if (!Number.isFinite(n)) throw new DiffbotValidationError(`${field} must be a number`);
+	if (n < 0) throw new DiffbotValidationError(`${field} must not be negative`);
+	// Larger values lose precision and end up in exponent notation, e.g. 1e+21
+	if (n > Number.MAX_SAFE_INTEGER) throw new DiffbotValidationError(`${field} is too large`);
 	return Math.floor(n);
+}
+
+function rangeClauses(
+	path: string,
+	min: unknown,
+	max: unknown,
+	minField: string,
+	maxField: string,
+): string[] {
+	const lo = isSet(min) ? num(min, minField) : undefined;
+	const hi = isSet(max) ? num(max, maxField) : undefined;
+	if (lo !== undefined && hi !== undefined && lo > hi) {
+		throw new DiffbotValidationError(`${minField} must not be greater than ${maxField}`);
+	}
+	const out: string[] = [];
+	if (lo !== undefined) out.push(`${path}>=${lo}`);
+	if (hi !== undefined) out.push(`${path}<=${hi}`);
+	return out;
 }
 
 function isSet(v: unknown): boolean {
@@ -86,13 +109,19 @@ export function buildOrganizationQuery(f: OrganizationFilters): string {
 	const c = ['type:Organization'];
 	if (isSet(f.name)) c.push(`name:${quote(f.name as string, 'Name')}`);
 	if (isSet(f.homepage)) c.push(`homepageUri:"${normalizeDomain(f.homepage as string)}"`);
-	if (isSet(f.industry)) c.push(`industries:${quote(f.industry as string, 'Industry')}`);
+	if (isSet(f.industry)) c.push(`categories.name:${quote(f.industry as string, 'Industry')}`);
 	if (isSet(f.city)) c.push(`location.city.name:${quote(f.city as string, 'City')}`);
 	if (isSet(f.country)) c.push(`location.country.name:${quote(f.country as string, 'Country')}`);
-	if (isSet(f.minEmployees)) c.push(`nbEmployees>=${num(f.minEmployees, 'Min Employees')}`);
-	if (isSet(f.maxEmployees)) c.push(`nbEmployees<=${num(f.maxEmployees, 'Max Employees')}`);
-	if (isSet(f.minRevenue)) c.push(`revenue.value>=${num(f.minRevenue, 'Min Revenue')}`);
-	if (isSet(f.maxRevenue)) c.push(`revenue.value<=${num(f.maxRevenue, 'Max Revenue')}`);
+	c.push(
+		...rangeClauses(
+			'nbEmployees',
+			f.minEmployees,
+			f.maxEmployees,
+			'Min Employees',
+			'Max Employees',
+		),
+		...rangeClauses('revenue.value', f.minRevenue, f.maxRevenue, 'Min Revenue', 'Max Revenue'),
+	);
 	if (f.publicOnly === true) c.push('isPublic:true');
 	return c.join(' ');
 }
@@ -113,9 +142,12 @@ export function buildPersonQuery(f: PersonFilters): string {
 	}
 	const c = ['type:Person'];
 	if (isSet(f.name)) c.push(`name:${quote(f.name as string, 'Name')}`);
-	if (isSet(f.employer))
-		c.push(`employments.employer.name:${quote(f.employer as string, 'Employer')}`);
-	if (isSet(f.title)) c.push(`employments.title:${quote(f.title as string, 'Title')}`);
+	const employer = isSet(f.employer) ? quote(f.employer as string, 'Employer') : undefined;
+	const title = isSet(f.title) ? quote(f.title as string, 'Title') : undefined;
+	// A nested clause makes both conditions apply to the same job
+	if (employer && title) c.push(`employments.{employer.name:${employer} title:${title}}`);
+	else if (employer) c.push(`employments.employer.name:${employer}`);
+	else if (title) c.push(`employments.title:${title}`);
 	if (isSet(f.city)) c.push(`location.city.name:${quote(f.city as string, 'City')}`);
 	if (isSet(f.country)) c.push(`location.country.name:${quote(f.country as string, 'Country')}`);
 	return c.join(' ');
@@ -150,4 +182,19 @@ export function buildArticleQuery(f: ArticleFilters): string {
 	if (until) c.push(`date<="${until}"`);
 	c.push('sortBy:date');
 	return c.join(' ');
+}
+
+/**
+ * `sortBy:date` queries use a fast index that only holds about 6 months of articles. Dates near
+ * or past that edge need the archive (`searchArchive=1`).
+ */
+export const ARCHIVE_AFTER_DAYS = 150;
+
+export function needsArchive(f: ArticleFilters, now = Date.now()): boolean {
+	return [f.since, f.until].some(
+		(v) =>
+			isSet(v) &&
+			now - Date.parse(`${isoDate(v as string, 'Date')}T00:00:00Z`) >
+				ARCHIVE_AFTER_DAYS * 86_400_000,
+	);
 }

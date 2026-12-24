@@ -33,13 +33,4 @@ jobs:
       - run: pnpm test
       - run: pnpm build
       - name: Check package contents
-        run: |
-          npm pack --dry-run --json > pack.json
-          node -e '
-            const [p] = require("./pack.json");
-            const ok = /^(dist\/.+|package\.json|README\.md|LICENSE|CHANGELOG\.md)$/;
-            const bad = p.files.map(f => f.path).filter(f => !ok.test(f));
-            if (bad.length) { console.error("Unexpected files:", bad); process.exit(1); }
-            const pkg = require("./package.json");
-            if (pkg.dependencies && Object.keys(pkg.dependencies).length) { console.error("Runtime dependencies are not allowed"); process.exit(1); }
-          '
+        run: bash .github/scripts/check-package.sh

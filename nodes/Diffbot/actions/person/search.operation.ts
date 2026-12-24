@@ -3,7 +3,7 @@ import { buildPersonQuery } from '../../dql';
 import type { PersonFilters } from '../../dql';
 import { simplifyPerson } from '../../simplify';
 import { runDql } from '../../transport';
-import { toNumber } from '../../utils';
+import { clampInt } from '../../utils';
 
 const show = { resource: ['person'], operation: ['search'] };
 
@@ -115,10 +115,16 @@ export const properties: INodeProperties[] = [
 
 export async function execute(this: IExecuteFunctions, i: number): Promise<IDataObject[]> {
 	const filters = this.getNodeParameter('filters', i, {}) as PersonFilters;
-	const maxResults = toNumber(this.getNodeParameter('maxResults', i, 5), 5);
+	const maxResults = clampInt(this.getNodeParameter('maxResults', i, 5), 5, 1, 50);
 	const simplify = this.getNodeParameter('simplify', i, true) as boolean;
 	const options = this.getNodeParameter('options', i, {}) as IDataObject;
 	const query = buildPersonQuery(filters);
-	const entities = await runDql.call(this, i, query, maxResults, toNumber(options.offset, 0));
+	const entities = await runDql.call(
+		this,
+		i,
+		query,
+		maxResults,
+		clampInt(options.offset, 0, 0, Number.MAX_SAFE_INTEGER),
+	);
 	return entities.map((e) => (simplify ? simplifyPerson(e) : e));
 }

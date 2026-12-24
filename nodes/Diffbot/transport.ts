@@ -1,5 +1,7 @@
 import type { IDataObject, IExecuteFunctions, IHttpRequestOptions } from 'n8n-workflow';
-import { toDiffbotApiError } from './errors';
+import { NodeOperationError } from 'n8n-workflow';
+import { toBadResponseError, toDiffbotApiError } from './errors';
+import type { DqlResponse } from './types';
 import { USER_AGENT } from './version';
 
 export const API_BASE = 'https://api.diffbot.com';
@@ -13,6 +15,26 @@ export const ENDPOINTS = {
 };
 export const CREDENTIAL_NAME = 'diffbotApi';
 
+export const DQL_TIMEOUT_MS = 60_000;
+
+/** The configured API token. Fails with a clear message when the credential is missing. */
+export async function getApiToken(this: IExecuteFunctions, itemIndex: number): Promise<string> {
+	let token = '';
+	try {
+		const credentials = await this.getCredentials(CREDENTIAL_NAME, itemIndex);
+		token = String(credentials?.apiToken ?? '').trim();
+	} catch {
+		// reported below
+	}
+	if (!token) {
+		throw new NodeOperationError(this.getNode(), 'Diffbot API credential is missing', {
+			itemIndex,
+			description: 'Select a Diffbot API credential that contains your API token.',
+		});
+	}
+	return token;
+}
+
 export async function diffbotRequest(
 	this: IExecuteFunctions,
 	itemIndex: number,
@@ -23,6 +45,7 @@ export async function diffbotRequest(
 		...options,
 		headers: { 'User-Agent': USER_AGENT, 'X-Client-Source': 'n8n', ...options.headers },
 	};
+	const token = await getApiToken.call(this, itemIndex);
 	try {
 		return await this.helpers.httpRequestWithAuthentication.call(
 			this,
@@ -30,8 +53,20 @@ export async function diffbotRequest(
 			requestOptions,
 		);
 	} catch (error) {
-		throw toDiffbotApiError(this.getNode(), error, itemIndex);
+		throw toDiffbotApiError(this.getNode(), error, itemIndex, token);
 	}
+}
+
+/** Return `value` if it is an array; otherwise fail, so a bad response never looks like no results. */
+export async function requireArray<T>(
+	this: IExecuteFunctions,
+	itemIndex: number,
+	value: unknown,
+	body: unknown,
+): Promise<T[]> {
+	if (Array.isArray(value)) return value as T[];
+	const token = await getApiToken.call(this, itemIndex);
+	throw toBadResponseError(this.getNode(), body, itemIndex, token);
 }
 
 /** POST a DQL query and return the entities from the response. */
@@ -41,6 +76,7 @@ export async function runDql(
 	query: string,
 	size: number,
 	offset: number,
+	qs?: IDataObject,
 ): Promise<IDataObject[]> {
 	const body: IDataObject = { query, size };
 	if (offset > 0) body.from = offset;
@@ -48,6 +84,15 @@ export async function runDql(
 		method: 'POST',
 		url: ENDPOINTS.dql,
 		body,
-	})) as { data?: IDataObject[] };
-	return (response?.data ?? []).map((d) => (d.entity as IDataObject | undefined) ?? d);
+		timeout: DQL_TIMEOUT_MS,
+		...(qs ? { qs } : {}),
+	})) as DqlResponse;
+	const rows = await requireArray.call(this, itemIndex, response?.data, response);
+	const entities: IDataObject[] = [];
+	for (const row of rows as Array<IDataObject | null>) {
+		if (!row) continue;
+		const entity = 'entity' in row ? (row.entity as IDataObject | null) : row;
+		if (entity) entities.push(entity);
+	}
+	return entities;
 }
