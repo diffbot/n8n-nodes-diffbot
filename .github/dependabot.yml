@@ -1,14 +1,16 @@
+# Dependabot: Diffbot-owned packages and GitHub Actions only, kept low-noise.
+# This repo has no @diffbot/* dependency, so there is no npm entry. Floor rule: change a range only
+# when it would not pick up the new release on a fresh install. Keep this file in the same shape as
+# the other Diffbot repos.
 version: 2
 updates:
-  - package-ecosystem: 'npm'
-    directory: '/'
+  # GitHub Actions used by .github/workflows. One grouped PR a month.
+  - package-ecosystem: github-actions
+    directory: /
     schedule:
-      interval: 'weekly'
+      interval: monthly
+    open-pull-requests-limit: 2
     groups:
-      minor-and-patch:
-        update-types: ['minor', 'patch']
-
-  - package-ecosystem: 'github-actions'
-    directory: '/'
-    schedule:
-      interval: 'monthly'
+      github-actions:
+        patterns:
+          - '*'

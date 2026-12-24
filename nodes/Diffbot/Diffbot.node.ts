@@ -89,7 +89,10 @@ export class Diffbot implements INodeType {
 			} catch (error) {
 				const nodeError = toNodeError(this.getNode(), error, i);
 				if (this.continueOnFail()) {
-					returnData.push({ json: { error: nodeError.message }, pairedItem: { item: i } });
+					// Keep the description: it carries advice such as when to retry
+					const { message, description } = nodeError;
+					const error = description ? `${message}: ${description}` : message;
+					returnData.push({ json: { error }, pairedItem: { item: i } });
 					continue;
 				}
 				throw nodeError;

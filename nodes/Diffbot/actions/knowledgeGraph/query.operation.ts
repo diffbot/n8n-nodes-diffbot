@@ -2,7 +2,7 @@ import { NodeOperationError } from 'n8n-workflow';
 import type { IDataObject, IExecuteFunctions, INodeProperties } from 'n8n-workflow';
 import { simplifyEntity } from '../../simplify';
 import { runDql } from '../../transport';
-import { toNumber } from '../../utils';
+import { clampInt } from '../../utils';
 
 const show = { resource: ['knowledgeGraph'], operation: ['query'] };
 
@@ -32,7 +32,7 @@ export const properties: INodeProperties[] = [
 		default: '',
 		displayOptions: { show },
 		description:
-			'Diffbot Query Language (DQL) query. Examples: type:Organization industries:"Software Companies" location.city.name:"Austin"; type:Person employments.employer.name:"Diffbot"; type:Article tags.label:"Diffbot" sortBy:date. Prefer the Organization, Person or News search operations for AI agents.',
+			'Diffbot Query Language (DQL) query. Examples: type:Organization categories.name:"Software Companies" location.city.name:"Austin"; type:Person employments.employer.name:"Diffbot"; type:Article tags.label:"Diffbot" sortBy:date. Prefer the Organization, Person or News search operations for AI agents.',
 	},
 	{
 		displayName: 'Max Results',
@@ -65,7 +65,8 @@ export const properties: INodeProperties[] = [
 				name: 'offset',
 				type: 'number',
 				default: 0,
-				description: 'Number of results to skip, for paging',
+				description:
+					'Number of results to skip, for paging. Diffbot no longer supports this for type:Article queries.',
 			},
 		],
 	},
@@ -75,9 +76,15 @@ export async function execute(this: IExecuteFunctions, i: number): Promise<IData
 	const query = String(this.getNodeParameter('query', i, '') ?? '').trim();
 	if (!query)
 		throw new NodeOperationError(this.getNode(), 'Query must not be empty', { itemIndex: i });
-	const maxResults = toNumber(this.getNodeParameter('maxResults', i, 10), 10);
+	const maxResults = clampInt(this.getNodeParameter('maxResults', i, 10), 10, 1, 50);
 	const simplify = this.getNodeParameter('simplify', i, true) as boolean;
 	const options = this.getNodeParameter('options', i, {}) as IDataObject;
-	const entities = await runDql.call(this, i, query, maxResults, toNumber(options.offset, 0));
+	const entities = await runDql.call(
+		this,
+		i,
+		query,
+		maxResults,
+		clampInt(options.offset, 0, 0, Number.MAX_SAFE_INTEGER),
+	);
 	return entities.map((e) => (simplify ? simplifyEntity(e) : e));
 }
