@@ -1,0 +1,55 @@
+name: Live smoke
+
+# Hits the real Diffbot APIs (7 calls) with the DIFFBOT_API_TOKEN repository secret and uses
+# quota. Never add pull_request or pull_request_target.
+#
+# Until the secret is added, push and scheduled runs skip with a warning; a manual run fails.
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 14 1,15 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: live-smoke
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check for a live token
+        id: token
+        env:
+          HAS_TOKEN: ${{ secrets.DIFFBOT_API_TOKEN != '' }}
+        run: |
+          if [ "$HAS_TOKEN" = true ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          elif [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            echo "::error::The DIFFBOT_API_TOKEN repository secret is not set."
+            exit 1
+          else
+            echo "::warning::The DIFFBOT_API_TOKEN repository secret is not set; skipping the live smoke test."
+          fi
+      - if: steps.token.outputs.present == 'true'
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - if: steps.token.outputs.present == 'true'
+        uses: pnpm/action-setup@v4
+      - if: steps.token.outputs.present == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - if: steps.token.outputs.present == 'true'
+        run: pnpm install --frozen-lockfile
+      - if: steps.token.outputs.present == 'true'
+        run: pnpm test:live
+        env:
+          DIFFBOT_API_TOKEN: ${{ secrets.DIFFBOT_API_TOKEN }}

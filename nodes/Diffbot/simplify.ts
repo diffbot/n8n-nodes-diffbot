@@ -62,7 +62,8 @@ export function simplifyOrganization(e: Obj): Obj {
 	if (rev && rev.value !== undefined) {
 		revenue = rev.currency ? `${String(rev.value)} ${String(rev.currency)}` : (rev.value as number);
 	} else if (typeof e.revenue === 'number') revenue = e.revenue;
-	const industries = labels(e.industries, 5);
+	const categories = labels(e.categories, 5);
+	const industries = categories.length ? categories : labels(e.industries, 5);
 	return clean({
 		diffbotUri: e.diffbotUri,
 		name: e.name,
@@ -95,10 +96,31 @@ export function simplifyPerson(e: Obj): Obj {
 	});
 }
 
+function authorOf(e: Obj): IDataObject[string] {
+	if (typeof e.author === 'string') return e.author;
+	if (Array.isArray(e.authors)) return labels(e.authors, 3).join(', ') || undefined;
+	return asObj(e.authors)?.name as IDataObject[string];
+}
+
+/** Total characters of full article text returned by one call. */
+export const FULL_TEXT_BUDGET = 100_000;
+
+/** Full-text articles, sharing the budget so that every article keeps some of its text. */
+export function simplifyArticlesWithText(entities: Obj[], maxChars: number): Obj[] {
+	let budget = FULL_TEXT_BUDGET;
+	return entities.map((e, index) => {
+		const share = Math.floor(budget / (entities.length - index));
+		const cap = maxChars > 0 ? Math.min(maxChars, share) : share;
+		const out = simplifyArticle(e, true, cap);
+		budget -= typeof out.text === 'string' ? out.text.length : 0;
+		return out;
+	});
+}
+
 export function simplifyArticle(e: Obj, includeText: boolean, maxChars: number): Obj {
 	const tags = labels(e.tags, 10);
 	const text = typeof e.text === 'string' ? e.text : undefined;
-	const author = typeof e.author === 'string' ? e.author : asObj(e.authors)?.name;
+	const author = authorOf(e);
 	const out: Obj = {
 		diffbotUri: e.diffbotUri,
 		title: e.title,
@@ -142,17 +164,141 @@ export function simplifyEntity(e: Obj): Obj {
 	}
 }
 
-export function simplifyExtracted(obj: Obj, maxChars: number): Obj {
-	const text = typeof obj.text === 'string' ? truncate(obj.text, maxChars).text : undefined;
-	return clean({
-		type: obj.type,
-		title: obj.title,
-		pageUrl: obj.pageUrl,
-		siteName: obj.siteName,
-		author: obj.author,
-		date: dateStr(obj.date),
-		humanLanguage: obj.humanLanguage,
-		diffbotUri: obj.diffbotUri,
-		text,
+/** The page body: the first non-empty of `content` (mode=llm), `markdown` and `text`. */
+export function bodyOf(obj: Obj): string | undefined {
+	return [obj.content, obj.markdown, obj.text].find(
+		(v): v is string => typeof v === 'string' && v !== '',
+	);
+}
+
+const MAX_LIST_ENTRIES = 25;
+const MAX_POSTS = 20;
+const MAX_ENTRY_CHARS = 500;
+
+interface Capped {
+	entries?: Obj[];
+	truncated: boolean;
+}
+
+/** Cap the number of `items` / `posts` and the length of each one's text. */
+function capEntries(
+	value: unknown,
+	maxEntries: number,
+	maxChars: number,
+	textKey: string,
+	keys: string[],
+): Capped {
+	const all = asArr(value)
+		.map(asObj)
+		.filter((x): x is Obj => !!x);
+	if (!all.length) return { truncated: false };
+	const cap = maxChars > 0 ? Math.min(maxChars, MAX_ENTRY_CHARS) : MAX_ENTRY_CHARS;
+	let truncated = all.length > maxEntries;
+	const entries = all.slice(0, maxEntries).map((entry) => {
+		const out: Obj = {};
+		for (const k of keys) out[k] = entry[k];
+		if (typeof entry[textKey] === 'string') {
+			const t = truncate(entry[textKey] as string, cap);
+			truncated = truncated || t.truncated;
+			out[textKey] = t.text;
+		}
+		return clean(out);
 	});
+	return { entries, truncated };
+}
+
+/** Per-type fields, added after type, title and pageUrl. At most 10 keys per result in total. */
+function typeFields(obj: Obj): Obj {
+	switch (obj.type) {
+		case 'product':
+			return {
+				brand: obj.brand,
+				offerPrice: obj.offerPrice,
+				regularPrice: obj.regularPrice,
+				availability: obj.availability,
+				sku: obj.sku,
+			};
+		case 'job':
+			return {
+				employer: asObj(obj.employer)?.name,
+				location: locationStr(asArr(obj.locations)[0] ?? obj.location),
+				remote: obj.remote,
+				postedDate: dateStr(obj.postedDate ?? obj.date),
+				skills: asArr(obj.skills).length
+					? labels(
+							asArr(obj.skills).map((s) => asObj(s)?.skill ?? s),
+							10,
+						)
+					: undefined,
+			};
+		case 'event':
+			return {
+				startDate: dateStr(obj.startDate),
+				endDate: dateStr(obj.endDate),
+				venue: obj.venue,
+				location: locationStr(obj.location),
+			};
+		case 'image':
+			return {
+				url: obj.url,
+				naturalWidth: obj.naturalWidth,
+				naturalHeight: obj.naturalHeight,
+				humanLanguage: obj.humanLanguage,
+				tags: asArr(obj.tags).length ? labels(obj.tags, 10) : undefined,
+			};
+		case 'video':
+			return {
+				url: obj.url,
+				author: obj.author,
+				date: dateStr(obj.date),
+				duration: obj.duration,
+				viewCount: obj.viewCount,
+			};
+		case 'list':
+			return { siteName: obj.siteName };
+		case 'discussion':
+			return {
+				numPosts: obj.numPosts,
+				participants: obj.participants ?? obj.numParticipants,
+				humanLanguage: obj.humanLanguage,
+			};
+		default:
+			return {
+				siteName: obj.siteName,
+				author: authorOf(obj),
+				date: dateStr(obj.date),
+				humanLanguage: obj.humanLanguage,
+				diffbotUri: obj.diffbotUri,
+			};
+	}
+}
+
+export function simplifyExtracted(obj: Obj, maxChars: number): Obj {
+	const out: Obj = { type: obj.type, title: obj.title, pageUrl: obj.pageUrl, ...typeFields(obj) };
+	let truncated: boolean | undefined;
+
+	if (obj.type === 'list') {
+		const items = capEntries(obj.items, MAX_LIST_ENTRIES, maxChars, 'summary', [
+			'title',
+			'link',
+			'date',
+		]);
+		out.items = items.entries;
+		if (items.entries) truncated = items.truncated;
+	}
+	if (obj.type === 'discussion') {
+		const posts = capEntries(obj.posts, MAX_POSTS, maxChars, 'text', ['author', 'date']);
+		out.posts = posts.entries;
+		if (posts.entries) truncated = posts.truncated;
+	}
+
+	const body = bodyOf(obj) ?? (obj.type === 'event' ? (obj.description as string) : undefined);
+	// The posts already hold a discussion's text
+	if (typeof body === 'string' && out.posts === undefined) {
+		const t = truncate(body, maxChars);
+		out.text = t.text;
+		truncated = truncated || t.truncated;
+	}
+	out.truncated = truncated;
+	return clean(out);
 }

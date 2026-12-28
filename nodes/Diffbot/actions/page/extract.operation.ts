@@ -1,12 +1,34 @@
 import { NodeOperationError } from 'n8n-workflow';
 import type { IDataObject, IExecuteFunctions, INodeProperties } from 'n8n-workflow';
-import { scrubSecrets } from '../../errors';
-import { simplifyExtracted } from '../../simplify';
-import { ENDPOINTS, diffbotRequest } from '../../transport';
+import { scrubSecrets, toDiffbotApiError } from '../../errors';
+import { bodyOf, simplifyExtracted } from '../../simplify';
+import { ENDPOINTS, diffbotRequest, getApiToken } from '../../transport';
 import type { ExtractResponse } from '../../types';
-import { normalizeUrl, toNumber, truncate } from '../../utils';
+import {
+	DiffbotValidationError,
+	clampInt,
+	normalizeUrl,
+	parseMaxCharacters,
+	truncate,
+} from '../../utils';
 
 const show = { resource: ['page'], operation: ['extract'] };
+
+/**
+ * The page type becomes part of the request path, so only these values may be sent. n8n does not
+ * check `options` values when they come from an expression.
+ */
+export const PAGE_TYPES = [
+	'analyze',
+	'article',
+	'discussion',
+	'event',
+	'image',
+	'job',
+	'list',
+	'product',
+	'video',
+];
 
 export const properties: INodeProperties[] = [
 	{
@@ -108,13 +130,32 @@ export const properties: INodeProperties[] = [
 	},
 ];
 
+/** Copy the requested optional fields (top-level in the response) onto the first result. */
+function addFields(
+	results: IDataObject[],
+	fields: string,
+	body: ExtractResponse,
+	first: IDataObject,
+): IDataObject[] {
+	const extra: IDataObject = {};
+	for (const name of fields.split(',').map((f) => f.trim())) {
+		if (!name || name === 'objects' || name === '__proto__') continue;
+		const value = body[name] ?? first[name];
+		if (value !== undefined) extra[name] = value as IDataObject[string];
+	}
+	return results.map((r, index) => (index === 0 ? { ...extra, ...r } : r));
+}
+
 export async function execute(this: IExecuteFunctions, i: number): Promise<IDataObject[]> {
 	const url = normalizeUrl(this.getNodeParameter('url', i, ''));
 	const pageType = String(this.getNodeParameter('pageType', i, 'analyze'));
+	if (!PAGE_TYPES.includes(pageType)) {
+		throw new DiffbotValidationError(`Page Type must be one of: ${PAGE_TYPES.join(', ')}`);
+	}
 	const outputFormat = String(this.getNodeParameter('outputFormat', i, 'json'));
 	const options = this.getNodeParameter('options', i, {}) as IDataObject;
-	const timeout = toNumber(options.timeout, 30000);
-	const maxCharacters = toNumber(options.maxCharacters, 20000);
+	const timeout = clampInt(options.timeout, 30000, 1000, 120000);
+	const maxCharacters = parseMaxCharacters(options.maxCharacters);
 	const fields = String(options.fields ?? '').trim();
 	const markdown = outputFormat === 'markdown';
 
@@ -130,11 +171,21 @@ export async function execute(this: IExecuteFunctions, i: number): Promise<IData
 	})) as ExtractResponse;
 
 	if (body?.errorCode !== undefined) {
+		const code = Number(body.errorCode);
+		const token = await getApiToken.call(this, i);
+		const reason = scrubSecrets(String(body.error ?? 'unknown error'), token);
+		// Authentication, rate limit and service errors read the same as their HTTP versions
+		if (code === 401 || code === 403 || code === 429 || code >= 500) {
+			throw toDiffbotApiError(
+				this.getNode(),
+				{ response: { status: code, data: { message: reason } } },
+				i,
+				token,
+			);
+		}
 		throw new NodeOperationError(
 			this.getNode(),
-			scrubSecrets(
-				`Diffbot could not extract the page: ${String(body.error ?? 'unknown error')} (code ${body.errorCode})`,
-			),
+			`Diffbot could not extract the page: ${reason} (code ${body.errorCode})`,
 			{
 				itemIndex: i,
 				description: 'Check that the URL is public and reachable, or choose another Page Type.',
@@ -142,17 +193,16 @@ export async function execute(this: IExecuteFunctions, i: number): Promise<IData
 		);
 	}
 	const objects = body?.objects ?? [];
-	if (objects.length === 0) {
-		throw new NodeOperationError(this.getNode(), 'Diffbot extracted no content from this URL', {
+	const noContent = () =>
+		new NodeOperationError(this.getNode(), 'Diffbot extracted no content from this URL', {
 			itemIndex: i,
 		});
-	}
+	if (objects.length === 0) throw noContent();
 
 	if (markdown) {
-		return objects.map((obj) => {
-			// The field holding Markdown for mode=llm must be verified during manual QA.
-			const raw = [obj.markdown, obj.text].find((v) => typeof v === 'string') as string | undefined;
-			const t = truncate(raw ?? '', maxCharacters);
+		if (!objects.some((obj) => bodyOf(obj) !== undefined)) throw noContent();
+		const results = objects.map((obj) => {
+			const t = truncate(bodyOf(obj) ?? '', maxCharacters);
 			return {
 				type: obj.type,
 				title: obj.title,
@@ -161,7 +211,9 @@ export async function execute(this: IExecuteFunctions, i: number): Promise<IData
 				truncated: t.truncated,
 			};
 		});
+		return addFields(results, fields, body, objects[0]);
 	}
 	const simplify = this.getNodeParameter('simplify', i, true) as boolean;
-	return objects.map((obj) => (simplify ? simplifyExtracted(obj, maxCharacters) : obj));
+	const results = objects.map((obj) => (simplify ? simplifyExtracted(obj, maxCharacters) : obj));
+	return addFields(results, fields, body, objects[0]);
 }

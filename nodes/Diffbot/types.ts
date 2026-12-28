@@ -27,4 +27,6 @@ export interface ExtractResponse {
 	errorCode?: number;
 	error?: string;
 	objects?: IDataObject[];
+	/** Optional top-level fields requested with `fields`, e.g. links or meta */
+	[field: string]: unknown;
 }

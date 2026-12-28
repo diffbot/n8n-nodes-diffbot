@@ -42,6 +42,21 @@ describe('toDiffbotApiError', () => {
 			'Could not reach Diffbot',
 		);
 	});
+	it('keeps "Could not reach" for network errors only', () => {
+		expect(toDiffbotApiError(NODE, new Error('something else'), 0).message).toBe(
+			'Diffbot request failed',
+		);
+		const coded = Object.assign(new Error('x'), { cause: { code: 'ENOTFOUND' } });
+		expect(toDiffbotApiError(NODE, coded, 0).message).toBe('Could not reach Diffbot');
+	});
+	it('reads an errors[] body', () => {
+		const e = toDiffbotApiError(
+			NODE,
+			{ response: { status: 400, data: { errors: ['Invalid query'] } } },
+			0,
+		);
+		expect(e.description).toBe('Invalid query');
+	});
 	it('never leaks the token', () => {
 		const input = Object.assign(
 			new Error('failed https://api.diffbot.com/v3/analyze?token=test-token&url=x'),
@@ -62,6 +77,22 @@ describe('toDiffbotApiError', () => {
 });
 
 describe('diffbotRequest', () => {
+	const get = { method: 'GET' as const, url: 'https://api.diffbot.com/x' };
+	it.each([null, ''])('reports a missing credential (%j) without a request', async (apiToken) => {
+		const { ctx, httpMock } = createFake({ params: {}, apiToken });
+		await expect(diffbotRequest.call(ctx, 0, get)).rejects.toThrow('credential is missing');
+		expect(httpMock).not.toHaveBeenCalled();
+	});
+	it('removes the literal token from error text', async () => {
+		const literal = '0123456789abcdef';
+		const failure = Object.assign(new Error('x'), {
+			response: { status: 400, data: { message: `bad ${literal} token%3D${literal}` } },
+		});
+		const { ctx } = createFake({ params: {}, responses: [failure], apiToken: literal });
+		await expect(diffbotRequest.call(ctx, 0, get)).rejects.toMatchObject({
+			description: 'bad *** token%3D***',
+		});
+	});
 	it('sets client headers and uses the diffbotApi credential', async () => {
 		const { ctx, httpMock } = createFake({ params: {}, responses: [{ ok: true }] });
 		const out = await diffbotRequest.call(ctx, 0, {

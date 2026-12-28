@@ -46,6 +46,15 @@ Structured searches build safe DQL for you: values are always quoted and escaped
 nothing, the node outputs zero items. Enable **Always Output Data** in the node settings if the
 workflow must continue.
 
+- **Page Extract** accepts only the listed page types, and only public `http(s)` URLs without a
+  username or password. Simplified JSON keeps the fields that matter for each page type (for example
+  price and SKU for products, `items` for lists, `posts` for discussions). **Fields** are added to the
+  first result.
+- **Person Search** with both Employer and Title matches one job that has both.
+- **News Search** covers only about the last 6 months unless you set **Since** or **Until**. Dates more
+  than 150 days old search the full archive, which is slower. News has no paging offset, because
+  Diffbot does not support one for articles.
+
 ## Using with AI Agents
 
 Add Diffbot as a tool on an AI Agent node and use ✨ **Let the model define** on the parameters the
@@ -68,7 +77,14 @@ Import them via **Import from File**, then select your Diffbot API credential.
 
 - Calls use Diffbot credits. See your plan at app.diffbot.com.
 - On rate limits (HTTP 429) the node explains how long to wait; enable **Retry On Fail** in the node settings to retry automatically.
-- Markdown and text output is capped by **Max Characters** (default 20,000; 0 means no limit).
+- **Max Results** is limited to 1–50 per call.
+- Page text (Markdown and simplified JSON) is capped by **Max Characters** (default 20,000; 0 means no
+  limit), and `truncated` tells you when text was cut. Simplified `items` (up to 25) and `posts` (up to 20) keep at most 500 characters each.
+- Full article text in simplified News results is also capped by Max Characters, and all articles of
+  one call share a budget of 100,000 characters.
+- These caps do **not** apply with **Simplify** off (JSON and raw entities are returned in full), or to
+  `full` web snippets when **Max Tokens** is 0. Keep Simplify on for AI agents.
+- LLM Ask sets `truncated` when a text answer was cut off.
 
 ## Development
 
@@ -79,6 +95,16 @@ pnpm test
 pnpm build
 pnpm dev   # needs Docker or Podman on n8n 3.x
 ```
+
+`pnpm test` is offline. The live smoke test makes 7 real API calls and uses credits:
+
+```bash
+DIFFBOT_API_TOKEN=your-token pnpm test:live
+```
+
+In CI it runs from [`.github/workflows/live.yml`](.github/workflows/live.yml) on pushes to `main`, on
+the 1st and 15th of each month and on manual dispatch, never on pull requests. It reads the
+`DIFFBOT_API_TOKEN` repository secret.
 
 ## Releasing
 

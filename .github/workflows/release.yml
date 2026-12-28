@@ -1,45 +1,112 @@
-# Release flow: bump version in package.json, nodes/Diffbot/version.ts and CHANGELOG.md via a PR,
-# merge it, then push a tag vX.Y.Z (or vX.Y.Z-rc.N for a release candidate published to `next`).
-#
-# One-time setup: on npmjs.com, configure a trusted publisher for @diffbot/n8n-nodes-diffbot
-# (GitHub Actions, repository diffbot/n8n-nodes-diffbot, workflow release.yml, no environment).
-# Publishing uses OIDC; there is no npm token. A manual workflow_dispatch is always a dry run.
 name: Release
 
+# Publishes @diffbot/n8n-nodes-diffbot to npm (trusted publishing, with provenance) and creates the
+# matching GitHub Release. This file follows the shared npm release workflow standard
+# (diffbot-dev-docs: docs/conventions/npm-release-workflow.md).
+#
+# Release flow: bump the version in package.json, nodes/Diffbot/version.ts and CHANGELOG.md via a
+# PR, merge it, then push a tag vX.Y.Z (or vX.Y.Z-rc.N for a release candidate).
+#
+# Jobs: verify (version / tag / CHANGELOG) -> gates -> publish (npm) -> scan and github-release;
+# move-next is a separate manual action.
+#
+# - Pushing a version tag is the only thing that publishes.
+# - workflow_dispatch (action "dry-run", the default) runs every gate plus `npm publish --dry-run`
+#   and publishes nothing, even on a tag ref.
+# - workflow_dispatch with action "move-next" only re-points the npm `next` dist-tag at an
+#   already-published version.
+#
+# One-time setup: on npmjs.com, configure a trusted publisher for @diffbot/n8n-nodes-diffbot
+# (GitHub Actions, repository diffbot/n8n-nodes-diffbot, workflow release.yml, no environment) with
+# "Allow npm dist-tag" enabled. There is no npm token.
+#
+# Versions containing "-" publish under the "next" dist-tag and become GitHub prereleases. A final
+# version publishes as "latest" and then also moves "next". Release notes come from the version's
+# CHANGELOG section, or for a prerelease without one, the base version's section.
+#
+# Repo-specific differences from the standard:
+# - package.json must also match nodes/Diffbot/version.ts.
+# - publish and move-next do not set `registry-url`: it would write an .npmrc that interferes with
+#   OIDC.
+# - gates check the package contents and run the n8n community package scanner on the build;
+#   a warn-only `scan` job scans the published version.
+# - Live tests are deliberately not run here; see live.yml.
 on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      action:
+        description: >-
+          dry-run: run the release gates and a publish dry run (publishes nothing).
+          move-next: ONLY point the npm `next` dist-tag at an already-published version.
+        type: choice
+        options: [dry-run, move-next]
+        default: dry-run
+      version:
+        description: >-
+          move-next only: the already-published version `next` should point at. Empty = the
+          current `latest`.
+        type: string
+        required: false
+        default: ''
 
 permissions:
   contents: read
 
+# A publish must never be cancelled halfway; re-runs queue.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  SCANNER: '@n8n/scan-community-package@1.8.1'
+
 jobs:
   verify:
+    name: Verify version
+    if: github.event_name != 'workflow_dispatch' || inputs.action != 'move-next'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
-      version: ${{ steps.v.outputs.version }}
-      dist_tag: ${{ steps.v.outputs.dist_tag }}
-      dry_run: ${{ steps.v.outputs.dry_run }}
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - id: v
+      - name: Check tag matches package version
+        id: version
         run: |
-          V=$(node -p "require('./package.json').version")
-          if [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "${GITHUB_REF_NAME#v}" != "$V" ]; then
-            echo "Tag ${GITHUB_REF_NAME} does not match package.json version $V"; exit 1
+          set -euo pipefail
+          pkg=$(node -p 'require("./package.json").version')
+          if ! grep -qF "export const VERSION = '${pkg}'" nodes/Diffbot/version.ts; then
+            echo "::error::nodes/Diffbot/version.ts does not match package.json version ${pkg}."
+            exit 1
           fi
-          grep -q "export const VERSION = '$V'" nodes/Diffbot/version.ts || { echo "version.ts does not match $V"; exit 1; }
-          grep -q "^## \[$V\]" CHANGELOG.md || { echo "CHANGELOG.md has no entry for $V"; exit 1; }
-          echo "version=$V" >> "$GITHUB_OUTPUT"
-          case "$V" in *-*) echo "dist_tag=next" >> "$GITHUB_OUTPUT" ;; *) echo "dist_tag=latest" >> "$GITHUB_OUTPUT" ;; esac
-          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then echo "dry_run=false" >> "$GITHUB_OUTPUT"; else echo "dry_run=true" >> "$GITHUB_OUTPUT"; fi
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME#v}" != "$pkg" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match package.json version ${pkg}."
+            exit 1
+          fi
+          echo "version=${pkg}" >> "$GITHUB_OUTPUT"
+      - name: Check CHANGELOG.md has a section for this version
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          if grep -qF "## [${VERSION}]" CHANGELOG.md; then
+            echo "Found '## [${VERSION}]'."
+          elif [ "${VERSION%%-*}" != "${VERSION}" ] && grep -qF "## [${VERSION%%-*}]" CHANGELOG.md; then
+            echo "Prerelease ${VERSION}: using the '## [${VERSION%%-*}]' section."
+          else
+            echo "::error::CHANGELOG.md has no '## [${VERSION}]' section."
+            exit 1
+          fi
 
   gates:
+    name: Gates (Node 22)
     needs: verify
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
@@ -54,17 +121,19 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
+      - name: Check package contents
+        run: bash .github/scripts/check-package.sh
+      - name: Scan the package before publishing
+        run: npx -y "$SCANNER" .
 
   publish:
+    name: Publish to npm
     needs: [verify, gates]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
-      id-token: write
-    env:
-      V: ${{ needs.verify.outputs.version }}
-      DIST_TAG: ${{ needs.verify.outputs.dist_tag }}
-      DRY_RUN: ${{ needs.verify.outputs.dry_run }}
+      id-token: write # npm trusted publishing (OIDC) and provenance
     steps:
       - uses: actions/checkout@v4
         with:
@@ -75,59 +144,161 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: npm install -g npm@^11.21.0
-      - run: pnpm build
-      - name: Publish
+      - name: Update npm
         run: |
-          if npm view "@diffbot/n8n-nodes-diffbot@$V" version >/dev/null 2>&1; then
-            echo "@diffbot/n8n-nodes-diffbot@$V is already published"; exit 0
+          npm install -g npm@^11.21.0
+          npm --version
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+
+      # npm, not pnpm, so the OIDC token exchange works. --ignore-scripts: dist/ was built above.
+      - name: Publish
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          name=$(node -p 'require("./package.json").name')
+          case "$VERSION" in *-*) dist_tag=next ;; *) dist_tag=latest ;; esac
+
+          # Only a tag push publishes. npm >= 11.21 errors on a dry run of a published
+          # version, so those are only packed.
+          if [ "${GITHUB_EVENT_NAME}" != "push" ] || [ "${GITHUB_REF_TYPE}" != "tag" ]; then
+            echo "Not a tag push: dry run only."
+            if npm view "${name}@${VERSION}" version >/dev/null 2>&1; then
+              echo "${name}@${VERSION} is already on npm; packing only."
+              npm pack --ignore-scripts --pack-destination "${RUNNER_TEMP}"
+              tar -tzf "${RUNNER_TEMP}"/*.tgz
+            else
+              npm publish --dry-run --access public --ignore-scripts --tag "$dist_tag"
+            fi
+            exit 0
           fi
-          EXTRA=""
-          if [ "$DRY_RUN" = true ]; then EXTRA="--dry-run"; fi
-          npm publish --access public --provenance --ignore-scripts --tag "$DIST_TAG" $EXTRA
+
+          if npm view "${name}@${VERSION}" version >/dev/null 2>&1; then
+            echo "${name}@${VERSION} is already on npm; skipping publish."
+            exit 0
+          fi
+          npm publish --access public --provenance --ignore-scripts --tag "$dist_tag"
+
+      # The version is already published here, so a failure only warns.
+      - name: Point next at final release
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        run: |
+          set -uo pipefail
+          name=$(node -p 'require("./package.json").name')
+          version=$(node -p 'require("./package.json").version')
+          case "$version" in
+            *-*) echo "Prerelease ${version}: next was set by publish."; exit 0 ;;
+          esac
+          if npm dist-tag add "${name}@${version}" next; then
+            echo "next -> ${name}@${version}"
+          else
+            echo "::warning::Could not point next at ${name}@${version}. Enable 'Allow npm dist-tag' on the trusted publisher for ${name} at npmjs.com, then dispatch release.yml with action move-next."
+          fi
 
   scan:
+    name: Scan the published package
     needs: [verify, publish]
-    if: needs.verify.outputs.dry_run != 'true'
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
-    continue-on-error: true
+    timeout-minutes: 10
+    continue-on-error: true # warn-only: the version is already published
     steps:
-      # Warn-only; version pinning syntax for the scanner is still to be confirmed.
-      - run: npx -y @n8n/scan-community-package @diffbot/n8n-nodes-diffbot
+      - env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: npx -y "$SCANNER" "@diffbot/n8n-nodes-diffbot@${VERSION}"
 
   github-release:
+    name: Publish GitHub Release
     needs: [verify, publish]
-    if: needs.verify.outputs.dry_run != 'true'
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: write
-    env:
-      V: ${{ needs.verify.outputs.version }}
-      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Create GitHub release
+      - name: Extract release notes from CHANGELOG.md
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
         run: |
-          if gh release view "v$V" >/dev/null 2>&1; then echo "Release v$V exists"; exit 0; fi
-          awk -v v="$V" '$0 ~ "^## \\[" v "\\]" {f=1; next} /^## \[/ {f=0} f' CHANGELOG.md > notes.md
-          PRE=""
-          case "$V" in *-*) PRE="--prerelease" ;; esac
-          gh release create "v$V" --title "v$V" --notes-file notes.md --verify-tag $PRE
+          set -euo pipefail
+          hdr_version="${VERSION}"
+          if ! grep -qF "## [${VERSION}]" CHANGELOG.md; then
+            hdr_version="${VERSION%%-*}"
+          fi
+          awk -v hdr="## [${hdr_version}]" '
+            index($0, hdr) == 1 { found = 1; next }
+            found && /^## / { exit }
+            found { print }
+          ' CHANGELOG.md > "${RUNNER_TEMP}/notes.md"
+          if ! grep -q '[^[:space:]]' "${RUNNER_TEMP}/notes.md"; then
+            echo "::error::CHANGELOG.md section for ${VERSION} is empty."
+            exit 1
+          fi
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          repo="${GITHUB_REPOSITORY}"
+          if gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
+            echo "Release $tag already exists; leaving its notes as they are."
+            exit 0
+          fi
+          prerelease=()
+          case "$VERSION" in *-*) prerelease=(--prerelease) ;; esac
+          gh release create "$tag" \
+            --repo "$repo" \
+            --title "$tag" \
+            --verify-tag \
+            --notes-file "${RUNNER_TEMP}/notes.md" \
+            "${prerelease[@]}"
 
+  # Manual only. Never builds, publishes or touches GitHub Releases. It lives in this file because
+  # the npm trusted publisher is bound to it.
   move-next:
-    needs: [verify, publish]
-    if: needs.verify.outputs.dry_run != 'true' && needs.verify.outputs.dist_tag == 'latest'
+    name: Move npm next dist-tag
+    if: github.event_name == 'workflow_dispatch' && inputs.action == 'move-next'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
-      id-token: write
+      contents: read
+      id-token: write # npm trusted publishing (OIDC) for `npm dist-tag`
     steps:
-      # Requires "Allow npm dist-tag" on the trusted publisher.
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: |
+      - name: Update npm
+        run: |
           npm install -g npm@^11.21.0
-          npm dist-tag add "@diffbot/n8n-nodes-diffbot@${{ needs.verify.outputs.version }}" next
+          npm --version
+      - name: Point next at an existing version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          name=$(node -p 'require("./package.json").name')
+          echo "Before: $(npm view "$name" dist-tags --json | tr -d '\n ')"
+          version="${INPUT_VERSION}"
+          if [ -z "$version" ]; then
+            version=$(npm view "$name" dist-tags.latest)
+            echo "No version given; using the current latest: ${version}"
+          fi
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "::error::'${version}' is not a version like 1.2.3 or 1.2.3-rc.0."
+            exit 1
+          fi
+          if ! npm view "${name}@${version}" version >/dev/null 2>&1; then
+            echo "::error::${name}@${version} is not on npm; move-next only retags published versions."
+            exit 1
+          fi
+          npm dist-tag add "${name}@${version}" next
+          echo "After: $(npm view "$name" dist-tags --json | tr -d '\n ')"

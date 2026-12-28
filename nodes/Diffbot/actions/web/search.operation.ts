@@ -1,10 +1,11 @@
 import { NodeOperationError } from 'n8n-workflow';
 import type { IDataObject, IExecuteFunctions, INodeProperties } from 'n8n-workflow';
-import { ENDPOINTS, diffbotRequest } from '../../transport';
-import type { WebSearchResponse } from '../../types';
-import { toNumber } from '../../utils';
+import { ENDPOINTS, diffbotRequest, requireArray } from '../../transport';
+import type { WebSearchResponse, WebSearchResult } from '../../types';
+import { DiffbotValidationError, clampInt } from '../../utils';
 
 const show = { resource: ['web'], operation: ['search'] };
+const SNIPPET_LENGTHS = ['short', 'medium', 'long', 'full'];
 
 export const properties: INodeProperties[] = [
 	{
@@ -79,10 +80,13 @@ export async function execute(this: IExecuteFunctions, i: number): Promise<IData
 	const query = String(this.getNodeParameter('query', i, '') ?? '').trim();
 	if (!query)
 		throw new NodeOperationError(this.getNode(), 'Query must not be empty', { itemIndex: i });
-	const maxResults = toNumber(this.getNodeParameter('maxResults', i, 5), 5);
+	const maxResults = clampInt(this.getNodeParameter('maxResults', i, 5), 5, 1, 50);
 	const options = this.getNodeParameter('options', i, {}) as IDataObject;
 	const snippetLength = String(options.snippetLength ?? 'short');
-	const maxTokens = toNumber(options.maxTokens, 0);
+	if (!SNIPPET_LENGTHS.includes(snippetLength)) {
+		throw new DiffbotValidationError('Snippet Length must be short, medium, long or full');
+	}
+	const maxTokens = clampInt(options.maxTokens, 0, 0, Number.MAX_SAFE_INTEGER);
 
 	const qs: IDataObject = {
 		text: query,
@@ -96,9 +100,11 @@ export async function execute(this: IExecuteFunctions, i: number): Promise<IData
 		method: 'GET',
 		url: ENDPOINTS.webSearch,
 		qs,
+		timeout: 60_000,
 	})) as WebSearchResponse;
 
-	return (response?.search_results ?? []).map((r) => ({
+	const results = await requireArray.call(this, i, response?.search_results, response);
+	return (results as WebSearchResult[]).map((r) => ({
 		title: r.title,
 		pageUrl: r.pageUrl ?? r.url,
 		content: r.content ?? r.snippet,

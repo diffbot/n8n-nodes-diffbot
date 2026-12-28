@@ -4,7 +4,7 @@
 			"type": "article",
 			"title": "About Diffbot",
 			"pageUrl": "https://www.diffbot.com/company/",
-			"markdown": "# About Diffbot\n\nStructured data from the web."
+			"content": "# About Diffbot\n\nStructured data from the web."
 		}
 	]
 }

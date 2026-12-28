@@ -1,7 +1,14 @@
 import { NodeOperationError } from 'n8n-workflow';
 import type { IDataObject, IExecuteFunctions, INodeProperties } from 'n8n-workflow';
-import { collectSseContent, extractJson, isFunctionCallLeak, stripThink } from '../../sse';
-import { ENDPOINTS, diffbotRequest } from '../../transport';
+import { toBadResponseError } from '../../errors';
+import {
+	extractJson,
+	isFunctionCallLeak,
+	parseWholeJson,
+	readChatResponse,
+	stripThink,
+} from '../../sse';
+import { ENDPOINTS, diffbotRequest, getApiToken } from '../../transport';
 import { parseJsonParam } from '../../utils';
 
 const show = { resource: ['llm'], operation: ['ask'] };
@@ -91,13 +98,12 @@ export async function execute(this: IExecuteFunctions, i: number): Promise<IData
 	messages.push({ role: 'user', content: question });
 	const body: IDataObject = { model: 'diffbot-small-xl', messages, stream: true };
 	const json = responseFormat === 'json';
+	let schema: IDataObject | undefined;
 	if (json) {
+		schema = parseJsonParam(this.getNodeParameter('jsonSchema', i, '{}'));
 		body.response_format = {
 			type: 'json_schema',
-			json_schema: {
-				name: 'response',
-				schema: parseJsonParam(this.getNodeParameter('jsonSchema', i, '{}')),
-			},
+			json_schema: { name: 'response', schema },
 		};
 	}
 
@@ -108,21 +114,31 @@ export async function execute(this: IExecuteFunctions, i: number): Promise<IData
 		encoding: 'text',
 		headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
 		body,
+		timeout: 120_000,
 	});
 
-	const text = stripThink(collectSseContent(raw));
-	if (!text)
-		throw new NodeOperationError(this.getNode(), 'Diffbot returned an empty answer', {
-			itemIndex: i,
-		});
-	if (!json) return [{ answer: text }];
-	const parsed = extractJson(text);
-	if (isFunctionCallLeak(parsed)) {
-		throw new NodeOperationError(
+	const reply = readChatResponse(raw);
+	if (reply.error !== undefined) {
+		const token = await getApiToken.call(this, i);
+		throw toBadResponseError(
 			this.getNode(),
-			'Diffbot returned a function call instead of an answer',
-			{ itemIndex: i },
+			{ message: reply.error },
+			i,
+			token,
+			'Diffbot reported an error while answering',
 		);
 	}
-	return [{ answer: text, json: parsed as IDataObject }];
+	const fail = (message: string) =>
+		new NodeOperationError(this.getNode(), message, { itemIndex: i });
+	const text = stripThink(reply.content);
+	const truncated = reply.finishReason === 'length';
+	if (!text) throw fail('Diffbot returned an empty answer');
+	if (json && truncated) throw fail('Diffbot cut off the answer before the JSON was complete');
+
+	const parsed = json ? extractJson(text) : parseWholeJson(text);
+	if (isFunctionCallLeak(parsed, schema)) {
+		throw fail('Diffbot returned a function call instead of an answer');
+	}
+	if (json) return [{ answer: text, json: parsed as IDataObject }];
+	return [truncated ? { answer: text, truncated } : { answer: text }];
 }

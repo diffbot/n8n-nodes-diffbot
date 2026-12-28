@@ -1,9 +1,9 @@
 import type { IDataObject, IExecuteFunctions, INodeProperties } from 'n8n-workflow';
-import { buildArticleQuery } from '../../dql';
+import { buildArticleQuery, needsArchive } from '../../dql';
 import type { ArticleFilters } from '../../dql';
-import { simplifyArticle } from '../../simplify';
+import { simplifyArticle, simplifyArticlesWithText } from '../../simplify';
 import { runDql } from '../../transport';
-import { toNumber } from '../../utils';
+import { clampInt, parseMaxCharacters } from '../../utils';
 
 const show = { resource: ['news'], operation: ['search'] };
 
@@ -65,7 +65,8 @@ export const properties: INodeProperties[] = [
 				name: 'since',
 				type: 'string',
 				default: '',
-				description: 'Earliest publish date in YYYY-MM-DD format, e.g. 2026-01-31',
+				description:
+					'Earliest publish date in YYYY-MM-DD format, e.g. 2026-01-31. Without Since or Until, only about the last 6 months are searched.',
 			},
 			{
 				displayName: 'Text',
@@ -86,7 +87,8 @@ export const properties: INodeProperties[] = [
 				name: 'until',
 				type: 'string',
 				default: '',
-				description: 'Latest publish date in YYYY-MM-DD format, e.g. 2026-06-30',
+				description:
+					'Latest publish date in YYYY-MM-DD format, e.g. 2026-06-30. Without Since or Until, only about the last 6 months are searched.',
 			},
 		],
 	},
@@ -130,25 +132,20 @@ export const properties: INodeProperties[] = [
 				default: 20000,
 				description: 'Max characters of article text to return. 0 means no limit.',
 			},
-			{
-				displayName: 'Offset',
-				name: 'offset',
-				type: 'number',
-				default: 0,
-				description: 'Number of results to skip, for paging',
-			},
 		],
 	},
 ];
 
 export async function execute(this: IExecuteFunctions, i: number): Promise<IDataObject[]> {
 	const filters = this.getNodeParameter('filters', i, {}) as ArticleFilters;
-	const maxResults = toNumber(this.getNodeParameter('maxResults', i, 10), 10);
+	const maxResults = clampInt(this.getNodeParameter('maxResults', i, 10), 10, 1, 50);
 	const simplify = this.getNodeParameter('simplify', i, true) as boolean;
 	const options = this.getNodeParameter('options', i, {}) as IDataObject;
 	const query = buildArticleQuery(filters);
-	const entities = await runDql.call(this, i, query, maxResults, toNumber(options.offset, 0));
-	const includeText = options.includeFullText === true;
-	const maxChars = toNumber(options.maxCharacters, 20000);
-	return entities.map((e) => (simplify ? simplifyArticle(e, includeText, maxChars) : e));
+	const qs = needsArchive(filters) ? { searchArchive: 1 } : undefined;
+	// No offset: Diffbot no longer supports `from` for Article queries
+	const entities = await runDql.call(this, i, query, maxResults, 0, qs);
+	if (!simplify) return entities;
+	if (options.includeFullText !== true) return entities.map((e) => simplifyArticle(e, false, 0));
+	return simplifyArticlesWithText(entities, parseMaxCharacters(options.maxCharacters));
 }

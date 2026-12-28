@@ -1,6 +1,7 @@
 import { NodeApiError, NodeOperationError } from 'n8n-workflow';
 import type { IDataObject } from 'n8n-workflow';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { PAGE_TYPES } from '../nodes/Diffbot/actions/page/extract.operation';
 import { Diffbot } from '../nodes/Diffbot/Diffbot.node';
 import { ASK_STREAM } from './fixtures/askStream';
 import dqlArticle from './fixtures/dql-article.json';
@@ -116,8 +117,203 @@ describe('Page Extract', () => {
 		expect(out[0].json).toMatchObject({ markdown: '# Abo', truncated: true });
 	});
 	it('throws on errorCode and on empty objects', async () => {
-		await expect(run(base, [extractError])).rejects.toBeInstanceOf(NodeOperationError);
+		await expect(run(base, [extractError])).rejects.toThrow('Diffbot service error (status 500)');
+		await expect(run(base, [{ errorCode: 500, error: 'x' }])).rejects.toBeInstanceOf(NodeApiError);
+		await expect(run(base, [{ errorCode: 401 }])).rejects.toThrow('rejected the API token');
+		await expect(run(base, [{ errorCode: 429 }])).rejects.toThrow('rate limit');
+		await expect(run(base, [{ errorCode: 404, error: 'nope' }])).rejects.toBeInstanceOf(
+			NodeOperationError,
+		);
 		await expect(run(base, [{ objects: [] }])).rejects.toThrow('extracted no content');
+	});
+	it.each([
+		'../v4/account',
+		'%2e%2e/v4/account',
+		'..%2fv4/account',
+		'../v4/crawl?name=x&delete=1',
+		'analyze?x=1',
+		'',
+	])('rejects page type %j without any HTTP call', async (pageType) => {
+		const { ctx, httpMock } = createFake({ params: { ...base, pageType } });
+		await expect(new Diffbot().execute.call(ctx)).rejects.toThrow('Page Type must be one of');
+		expect(httpMock).not.toHaveBeenCalled();
+	});
+	it.each(PAGE_TYPES)('accepts page type %s', async (pageType) => {
+		const { calls } = await run({ ...base, pageType }, [extractArticle]);
+		expect(calls[0][1].url).toBe(`https://api.diffbot.com/v3/${pageType}`);
+	});
+	it('reads the body from content in markdown and simplified JSON', async () => {
+		const response = { objects: [{ type: 'article', content: 'Body', markdown: '', text: '' }] };
+		const md = await run({ ...base, outputFormat: 'markdown' }, [response]);
+		expect(md.out[0].json).toMatchObject({ markdown: 'Body', truncated: false });
+		const json = await run(base, [response]);
+		expect(json.out[0].json).toMatchObject({ text: 'Body', truncated: false });
+	});
+	it('throws when markdown output has no body', async () => {
+		await expect(
+			run({ ...base, outputFormat: 'markdown' }, [{ objects: [{ type: 'article' }] }]),
+		).rejects.toThrow('extracted no content');
+	});
+	it.each([
+		['json', true],
+		['json', false],
+		['markdown', true],
+	])('returns requested fields (%s, simplify %s)', async (outputFormat, simplify) => {
+		const links = ['https://example.com/a'];
+		const response = { links, objects: [{ content: 'a' }, { content: 'b' }] };
+		const { out } = await run({ ...base, outputFormat, simplify, options: { fields: 'links' } }, [
+			response,
+		]);
+		expect(out[0].json.links).toEqual(links);
+		expect(out[1].json.links).toBeUndefined();
+	});
+	it.each([
+		[-10000, 1000],
+		[0, 1000],
+		[1e9, 120000],
+		['', 30000],
+		['abc', 30000],
+		[1500.9, 1500],
+	])('clamps timeout %j to %i', async (timeout, expected) => {
+		const { calls } = await run({ ...base, options: { timeout } }, [extractArticle]);
+		expect(calls[0][1].qs?.timeout).toBe(expected);
+		expect(calls[0][1].timeout).toBe(expected + 10000);
+	});
+});
+
+describe('numeric bounds', () => {
+	const operations: Array<[string, IDataObject, unknown, number]> = [
+		['web', { operation: 'search', query: 'q' }, webSearch, 5],
+		['organization', { operation: 'search', filters: { name: 'x' } }, dqlOrg, 5],
+		['person', { operation: 'search', filters: { name: 'x' } }, dqlPerson, 5],
+		['news', { operation: 'search', filters: { mentions: 'x' } }, dqlArticle, 10],
+		['knowledgeGraph', { operation: 'query', query: 'type:Organization' }, dqlOrg, 10],
+	];
+	describe.each(operations)('%s', (resource, params, response, fallback) => {
+		it.each([
+			[-1, 1],
+			[0, 1],
+			[2.5, 2],
+			[1e6, 50],
+			['', undefined],
+			['abc', undefined],
+		])('maxResults %j', async (maxResults, expected) => {
+			const { calls } = await run({ resource, ...params, maxResults }, [response]);
+			const size = calls[0][1].body?.size ?? calls[0][1].qs?.size;
+			expect(size).toBe(expected ?? fallback);
+		});
+	});
+
+	it.each([
+		[-5, undefined],
+		['', undefined],
+		['abc', undefined],
+		[0.5, undefined],
+		[2.7, 2],
+	])('offset %j', async (offset, from) => {
+		const { calls } = await run(
+			{
+				resource: 'person',
+				operation: 'search',
+				filters: { name: 'x' },
+				options: { offset },
+			},
+			[dqlPerson],
+		);
+		expect(calls[0][1].body?.from).toBe(from);
+	});
+
+	it.each([
+		[-1, undefined],
+		['abc', undefined],
+		[10.9, 10],
+	])('maxTokens %j', async (maxTokens, expected) => {
+		const { calls } = await run(
+			{ resource: 'web', operation: 'search', query: 'q', options: { maxTokens } },
+			[webSearch],
+		);
+		expect(calls[0][1].qs?.maxTokens).toBe(expected);
+	});
+
+	it('rejects an unknown snippet length', async () => {
+		await expect(
+			run(
+				{ resource: 'web', operation: 'search', query: 'q', options: { snippetLength: 'x' } },
+				[],
+			),
+		).rejects.toThrow('Snippet Length');
+	});
+});
+
+describe('malformed responses', () => {
+	const operations: IDataObject[] = [
+		{ resource: 'web', operation: 'search', query: 'q' },
+		{ resource: 'knowledgeGraph', operation: 'query', query: 'type:Organization' },
+	];
+	describe.each(operations)('$resource', (params) => {
+		it('throws on an errors body and on HTML', async () => {
+			const errors = run(params, [{ errors: ['Bad query test-token'] }]);
+			await expect(errors).rejects.toBeInstanceOf(NodeApiError);
+			await expect(errors).rejects.toMatchObject({ description: 'Bad query ***' });
+			await expect(run(params, ['<html>oops</html>'])).rejects.toThrow('unexpected response');
+		});
+	});
+	it('treats empty lists as zero items', async () => {
+		expect((await run(operations[0], [{ search_results: [] }])).out).toEqual([]);
+		expect((await run(operations[1], [{ data: [] }])).out).toEqual([]);
+	});
+	it('skips null rows and entities', async () => {
+		const { out } = await run(operations[1], [{ data: [null, { entity: null }, dqlOrg.data[0]] }]);
+		expect(out).toHaveLength(1);
+	});
+});
+
+describe('News Search', () => {
+	const params = { resource: 'news', operation: 'search', filters: { mentions: 'x' } };
+	beforeEach(() => {
+		vi.useFakeTimers({ toFake: ['Date'] });
+		vi.setSystemTime(new Date('2026-12-24T00:00:00Z'));
+	});
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	it.each([
+		[{ since: '2024-01-01' }, { searchArchive: 1 }],
+		[{ until: '2024-01-01' }, { searchArchive: 1 }],
+		[{ since: '2026-12-01' }, undefined],
+		[{ since: '2026-08-01', until: '2026-12-01' }, undefined],
+		[{}, undefined],
+	])('%j sends qs %j', async (dates, qs) => {
+		const { calls } = await run({ ...params, filters: { mentions: 'x', ...dates } }, [dqlArticle]);
+		expect(calls[0][1].qs).toEqual(qs);
+	});
+
+	it('never sends an offset', async () => {
+		const { calls } = await run({ ...params, options: { offset: 10 } }, [dqlArticle]);
+		expect(calls[0][1].body).not.toHaveProperty('from');
+	});
+
+	it('keeps the full text of 50 long articles within budget', async () => {
+		const data = Array.from({ length: 50 }, () => ({
+			entity: { type: 'Article', text: 'a'.repeat(30000) },
+		}));
+		const { out } = await run(
+			{ ...params, maxResults: 50, options: { includeFullText: true, maxCharacters: 0 } },
+			[{ data }],
+		);
+		const lengths = out.map((o) => String(o.json.text).length);
+		expect(lengths.reduce((a, b) => a + b)).toBe(100000);
+		expect(Math.min(...lengths)).toBe(2000);
+	});
+
+	it('uses the default cap for negative Max Characters', async () => {
+		const data = [{ entity: { text: 'a'.repeat(30000) } }];
+		const { out } = await run(
+			{ ...params, options: { includeFullText: true, maxCharacters: -1 } },
+			[{ data }],
+		);
+		expect(String(out[0].json.text)).toHaveLength(20000);
 	});
 });
 
@@ -227,6 +423,38 @@ describe('LLM Ask', () => {
 		});
 		expect(out[0].json).toEqual({ answer: '{"answer":"x"}', json: { answer: 'x' } });
 	});
+	const chunk = (content: string, finish_reason?: string) =>
+		`data: ${JSON.stringify({ choices: [{ delta: { content }, finish_reason }] })}\n\n`;
+	const call = '{"name":"search","arguments":{}}';
+
+	it('fails on an error event, with or without partial text', async () => {
+		const error = 'event: error\ndata: {"message":"model overloaded"}\n\n';
+		for (const stream of [error, chunk('Partial') + error]) {
+			await expect(run(base, [stream])).rejects.toMatchObject({
+				description: 'model overloaded',
+			});
+		}
+	});
+	it('flags a cut-off text answer and fails a cut-off JSON answer', async () => {
+		const stream = chunk('{"a":1}', 'length');
+		expect((await run(base, [stream])).out[0].json).toEqual({ answer: '{"a":1}', truncated: true });
+		await expect(run({ ...base, responseFormat: 'json' }, [stream])).rejects.toThrow('cut off');
+	});
+	it('does not return an unclosed think block', async () => {
+		await expect(run(base, [chunk('<think>reasoning')])).rejects.toThrow('empty answer');
+	});
+	it('rejects a function call in text and JSON mode', async () => {
+		for (const responseFormat of ['text', 'json']) {
+			await expect(run({ ...base, responseFormat }, [chunk(call)])).rejects.toThrow(
+				'function call',
+			);
+		}
+	});
+	it('accepts name and arguments when the schema declares them', async () => {
+		const jsonSchema = { type: 'object', properties: { name: {}, arguments: {} } };
+		const { out } = await run({ ...base, responseFormat: 'json', jsonSchema }, [chunk(call)]);
+		expect(out[0].json.json).toEqual({ name: 'search', arguments: {} });
+	});
 	it('rejects invalid schema JSON and empty answers', async () => {
 		await expect(
 			run({ ...base, responseFormat: 'json', jsonSchema: '{bad' }, [ASK_STREAM]),
@@ -250,9 +478,16 @@ describe('multiple items and errors', () => {
 				continueOnFail: true,
 			},
 		);
-		expect(out[0].json.error).toBe('Diffbot service error (status 500)');
+		expect(out[0].json.error).toBe('Diffbot service error (status 500): Try again later. x');
 		expect(out[0].pairedItem).toEqual({ item: 0 });
 		expect(out).toHaveLength(3);
+	});
+	it('keeps the retry advice with continueOnFail', async () => {
+		const limited = Object.assign(new Error('x'), {
+			response: { status: 429, headers: { 'retry-after': '30' } },
+		});
+		const { out } = await run(params, [limited], { continueOnFail: true });
+		expect(out[0].json.error).toContain('Retry after 30 seconds.');
 	});
 	it('throws a NodeApiError otherwise', async () => {
 		await expect(
